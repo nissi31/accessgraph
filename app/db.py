@@ -1,10 +1,15 @@
 """Database engine and session setup."""
 from __future__ import annotations
 
+import os
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DATABASE_URL = "sqlite:///./accessgraph.db"
+# Overridable so Lambda can point SQLite at /tmp (the only writable path
+# there). Users/groups/policies stay in SQLite; only the audit log moves
+# to DynamoDB -- see app/audit.py and the README's "Limitations" section.
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./accessgraph.db")
 
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

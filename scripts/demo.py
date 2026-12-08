@@ -13,7 +13,7 @@ import json
 from app import audit, seed
 from app.db import SessionLocal
 from app.device_fsm import DeviceEvent, next_state
-from app.models import AuditLog, Device, Resource, User
+from app.models import Device, Resource, User
 from app.policy import evaluate
 
 
@@ -69,7 +69,7 @@ def main() -> None:
     )
 
     result = audit.verify_chain(session)
-    count = session.query(AuditLog).count()
+    count = len(audit.list_entries(session))
     print(f"\nAudit log verified: {result.ok} ({count} entries, tamper-evident hash chain)")
     session.close()
 

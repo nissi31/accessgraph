@@ -1,0 +1,5 @@
+# Only what the Lambda bundle needs (boto3 is already in the Lambda runtime).
+fastapi>=0.110
+sqlalchemy>=2.0
+pydantic>=2.0
+mangum>=0.17
