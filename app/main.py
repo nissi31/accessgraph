@@ -8,15 +8,17 @@ tamper-evident audit log (see app/audit.py).
 """
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from app import audit, graph
 from app.db import SessionLocal, init_db
 from app.device_fsm import DeviceEvent, InvalidTransition, next_state
-from app.models import AuditLog, Device, Effect, Group, Policy, Resource, SubjectType, User
+from app.models import Device, Effect, Group, Policy, Resource, SubjectType, User
 from app.policy import evaluate
 from app.schemas import (
     AccessCheckRequest,
@@ -32,10 +34,31 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # On Lambda the SQLite file lives in /tmp and starts empty on every
+    # cold start, so a deployed demo can opt in to loading the sample org.
+    if os.getenv("SEED_ON_STARTUP") == "1":
+        from app import seed
+        seed.run()
     yield
 
 
-app = FastAPI(title="AccessGraph", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="AccessGraph", version="0.2.0", lifespan=lifespan)
+
+# CORS: the React dev server (Vite, port 5173) runs on a different origin
+# from the API, so browsers block its requests unless we allow it here.
+# CORS_ORIGINS is a comma-separated list; set it to your deployed
+# frontend's URL in production.
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    if o.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
 
 
 def get_session():
@@ -44,6 +67,39 @@ def get_session():
         yield session
     finally:
         session.close()
+
+
+# --- read-only list endpoints (used by the frontend) --------------------
+
+
+@app.get("/users")
+def list_users(session: Session = Depends(get_session)):
+    """All users, with the IDs of the groups they belong to *directly*
+    (inherited groups are computed per access check, not stored)."""
+    users = session.query(User).order_by(User.id.asc()).all()
+    return [
+        {"id": u.id, "username": u.username, "email": u.email, "group_ids": [g.id for g in u.groups]}
+        for u in users
+    ]
+
+
+@app.get("/groups")
+def list_groups(session: Session = Depends(get_session)):
+    """All groups, with their direct parent group IDs (the hierarchy edges)."""
+    groups = session.query(Group).order_by(Group.id.asc()).all()
+    return [
+        {"id": g.id, "name": g.name, "description": g.description, "parent_ids": [p.id for p in g.parents]}
+        for g in groups
+    ]
+
+
+@app.get("/resources")
+def list_resources(session: Session = Depends(get_session)):
+    resources = session.query(Resource).order_by(Resource.id.asc()).all()
+    return [{"id": r.id, "name": r.name, "sensitivity": r.sensitivity} for r in resources]
+
+
+# --- create endpoints ----------------------------------------------------
 
 
 @app.post("/users")
@@ -167,11 +223,10 @@ def access_check(payload: AccessCheckRequest, session: Session = Depends(get_ses
 
 @app.get("/audit-log")
 def get_audit_log(session: Session = Depends(get_session)):
-    entries = session.query(AuditLog).order_by(AuditLog.id.asc()).all()
-    return [
-        {"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor, "action": e.action, "detail": e.detail}
-        for e in entries
-    ]
+    # Goes through the audit module so it works with either backend
+    # (SQLite locally, DynamoDB on Lambda). The hashes are included so
+    # the UI can show the chain links.
+    return [e.as_dict() for e in audit.list_entries(session)]
 
 
 @app.get("/audit-log/verify")

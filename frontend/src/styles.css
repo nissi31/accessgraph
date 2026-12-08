@@ -1,0 +1,31 @@
+/* Deliberately small, dependency-free styling. */
+:root { font-family: system-ui, -apple-system, sans-serif; color: #1f2328; background: #f6f8fa; }
+main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+header { display: flex; align-items: baseline; gap: 12px; }
+header small { color: #656d76; }
+h1 { margin: 0 0 16px; }
+nav { display: flex; gap: 4px; border-bottom: 1px solid #d0d7de; margin-bottom: 20px; }
+nav button { background: none; border: none; padding: 10px 14px; cursor: pointer; border-bottom: 2px solid transparent; color: #656d76; }
+nav button[aria-selected="true"] { color: #1f2328; border-bottom-color: #0969da; font-weight: 600; }
+.grid { display: grid; gap: 24px; }
+table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d0d7de; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #eaeef2; font-size: 14px; vertical-align: top; }
+th { background: #f6f8fa; }
+code { font-size: 12px; word-break: break-all; }
+tr.broken { background: #ffebe9; }
+.badge { padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eaeef2; }
+.badge.high, .badge.deny { background: #ffebe9; color: #a40e26; }
+.badge.allow { background: #dafbe1; color: #116329; }
+.form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 20px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+input, select { padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 14px; }
+button { padding: 7px 14px; border-radius: 6px; border: 1px solid #1f883d; background: #1f883d; color: #fff; cursor: pointer; }
+button.secondary { background: #fff; color: #1f2328; border-color: #d0d7de; }
+button:disabled { opacity: 0.6; cursor: default; }
+.decision { display: inline-block; padding: 8px 14px; border-radius: 6px; font-weight: 700; margin-bottom: 12px; }
+.decision.allow { background: #dafbe1; color: #116329; }
+.decision.deny { background: #ffebe9; color: #a40e26; }
+.reason { font-weight: 400; margin-left: 8px; }
+.toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
+.toolbar .decision { margin: 0; }
+.error { color: #a40e26; }

@@ -5,3 +5,12 @@ __pycache__/
 venv/
 .pytest_cache/
 *.egg-info/
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/

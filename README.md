@@ -45,26 +45,78 @@ products live or die on.
 - **Tamper-evident audit log.** Every policy change and every access
   check (allowed or denied) is written to an append-only, SHA-256
   hash-chained log. Editing or deleting a row breaks the chain, and
-  `/audit-log/verify` proves it (`app/audit.py`).
+  `/audit-log/verify` proves it (`app/audit.py`). Stored in SQLite
+  locally, or in **DynamoDB** when deployed.
 - **A small REST API** (FastAPI) over all of the above, plus a
   zero-setup demo script that runs the interesting scenarios end to
   end without needing a server.
+- **A React web UI** (`frontend/`): browse users, groups and resources;
+  run an access check and see allow/deny with the full decision trace;
+  view the audit log and verify the hash chain with one click.
+- **Serverless deploy**: the same FastAPI app runs on AWS Lambda behind
+  API Gateway via Mangum, defined in an AWS SAM template.
 
 ## Architecture
 
 ```
-app/
-  models.py     SQLAlchemy schema: User, Group, Resource, Device, Policy, AuditLog
-  graph.py       Cycle-safe BFS over the group-parent graph + a version-stamped cache
-  policy.py      Access-decision engine: gathers matching policies, applies precedence
-  device_fsm.py  Explicit state machine for device enrollment/compliance
-  audit.py       Hash-chained append-only log + chain verification
-  main.py        FastAPI routes wiring the above together
-  seed.py        A small realistic org used by the demo and for manual testing
-scripts/
-  demo.py        Runs the seed data through five access checks end to end, no server needed
-tests/           15 tests covering the graph, policy engine, FSM, audit log, and the API
+ Local development                          Deployed on AWS
+ -----------------                          ---------------
+ React (Vite :5173)                         React build (any static host: S3+CloudFront, Vercel, ...)
+      |  fetch + CORS                            |  fetch + CORS
+      v                                          v
+ FastAPI under uvicorn (:8000)              API Gateway (HTTP API)  ->  Lambda: Mangum -> same FastAPI app
+      |                                          |                         |
+      +-- SQLite: users/groups/policies/...      |                         +-- SQLite in /tmp (seeded per cold start)
+      +-- SQLite: audit log (hash chain)         +-------------------------+-- DynamoDB: audit log (hash chain)
 ```
+
+The backend code is identical in both columns; environment variables
+pick the storage (`AUDIT_BACKEND`, `AUDIT_TABLE`, `DATABASE_URL`) and
+the allowed browser origins (`CORS_ORIGINS`).
+
+```
+app/
+  models.py          SQLAlchemy schema: User, Group, Resource, Device, Policy, AuditLog
+  graph.py           Cycle-safe BFS over the group-parent graph + a version-stamped cache
+  policy.py          Access-decision engine: gathers matching policies, applies precedence
+  device_fsm.py      Explicit state machine for device enrollment/compliance
+  audit.py           Hash-chained append-only log + verification; SQLite or DynamoDB storage
+  main.py            FastAPI routes (incl. GET /users, /groups, /resources) + CORS
+  lambda_handler.py  Mangum adapter: the Lambda entry point
+  seed.py            A small realistic org used by the demo and for manual testing
+scripts/
+  demo.py            Runs the seed data through five access checks end to end, no server needed
+tests/               24 pytest tests: graph, policy engine, FSM, audit log (SQLite + DynamoDB via moto),
+                     API, CORS, and the Lambda handler
+frontend/            React + Vite + TypeScript UI
+  src/api.ts         Typed fetch wrapper for every endpoint the UI uses
+  src/pages/         DirectoryPage, AccessCheckPage, AuditLogPage
+  src/__tests__/     4 Jest + React Testing Library tests (fetch is mocked)
+template.yaml        AWS SAM: DynamoDB table + Lambda + HTTP API
+Makefile             SAM build step: bundles app/ with Linux wheels only
+deploy.sh            sam build + sam deploy
+```
+
+### API endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/users`, `/groups`, `/resources` | List entities (users include direct `group_ids`, groups include `parent_ids`) |
+| POST | `/users`, `/groups`, `/resources`, `/devices`, `/policies` | Create entities |
+| POST | `/users/{id}/groups/{gid}`, `/groups/{id}/parent/{pid}` | Membership and hierarchy edges |
+| POST | `/devices/{id}/transition` | Drive the device state machine |
+| POST | `/access-check` | Decide allow/deny and return the decision trace |
+| GET | `/audit-log`, `/audit-log/verify` | Read the chain (with hashes) / verify it |
+
+### Audit log on DynamoDB
+
+The hash-chain logic (`_hash_entry` and the verify loop) is shared; only
+the storage differs. In DynamoDB every entry lives in one partition
+(`chain_id = "default"`) with a numeric sort key `seq` (1, 2, 3, ...),
+so one `Query` returns the chain in order. Appends use a **conditional
+put** (`attribute_not_exists(seq)`): if two Lambda invocations race for
+the same `seq`, one write is rejected, re-reads the new tail and
+retries, so the chain can never fork or overwrite an entry.
 
 ### The permission-resolution algorithm
 
@@ -116,15 +168,25 @@ Given `(user, resource, action, device?)`:
   access could still recompute the whole chain), but it does mean
   tampering leaves unavoidable evidence for anyone re-verifying from a
   point they trust.
+- **Only the audit log moved to DynamoDB.** It's the one piece that
+  must survive Lambda cold starts and be shared by every concurrent
+  instance; an append-only, ordered key-value shape also fits DynamoDB
+  naturally. Moving the relational data (users, nested groups, policies)
+  would mean redesigning the graph queries, so it stays in SQLite for
+  now -- see Limitations.
 - **SQLite over Postgres.** Kept the project runnable with zero
   external services. The schema and queries don't rely on
   anything SQLite-specific, so swapping the `DATABASE_URL` in
   `app/db.py` for a Postgres connection string is close to a one-line
   change.
 
-## Running it
+## Running it locally
+
+Prereqs: Python 3.11+, Node 20+.
 
 ```bash
+# --- backend ---
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 # Option A: zero-setup demo (no server) -- seeds sample data and runs
@@ -132,19 +194,82 @@ pip install -r requirements.txt
 # device-compliance gate.
 python -m scripts.demo
 
-# Option B: run the API and hit it yourself
-uvicorn app.main:app --reload
-# then, in another terminal:
-curl -X POST localhost:8000/users -H 'Content-Type: application/json' \
-  -d '{"username": "alice", "email": "alice@example.com"}'
+# Option B: run the API (load the sample org first so the UI has data)
+python -m app.seed
+uvicorn app.main:app --reload            # http://localhost:8000, docs at /docs
 
-# Run the test suite (15 tests)
-pytest
+# --- frontend (second terminal) ---
+cd frontend
+npm install
+npm run dev                              # http://localhost:5173
 ```
 
-Interactive API docs are at `http://localhost:8000/docs` once the
-server is running (FastAPI generates this automatically from the
-Pydantic schemas).
+The frontend calls `http://localhost:8000` by default. To point it at
+another API, set `VITE_API_URL` (e.g. in `frontend/.env.local`).
+
+### Tests
+
+```bash
+pytest                       # 24 backend tests (DynamoDB is faked with moto -- no AWS needed)
+cd frontend && npm test      # 4 Jest + React Testing Library tests
+```
+
+### Environment variables (backend)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUDIT_BACKEND` | `sqlite` | `sqlite` or `dynamodb` |
+| `AUDIT_TABLE` | -- | DynamoDB table name (required when `AUDIT_BACKEND=dynamodb`) |
+| `DYNAMODB_ENDPOINT` | -- | Optional, e.g. `http://localhost:8001` for DynamoDB Local |
+| `DATABASE_URL` | `sqlite:///./accessgraph.db` | SQLAlchemy URL for users/groups/policies |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed to call the API |
+| `SEED_ON_STARTUP` | unset | `1` loads the sample org at startup (used on Lambda) |
+
+## Deploying to AWS
+
+Prereqs: [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
+and AWS credentials (`aws configure`). Docker is **not** required: the
+Makefile downloads Linux (`manylinux2014_x86_64`) wheels directly, so a
+build on macOS still produces a bundle Lambda can run.
+
+```bash
+./deploy.sh        # first run: `sam deploy --guided` asks for stack name/region and saves samconfig.toml
+```
+
+This creates the DynamoDB table, the Lambda function (with read/write
+access to that table only) and an HTTP API. The stack output `ApiUrl`
+is the API's base URL. Then build the frontend against it and host the
+static `frontend/dist/` anywhere (S3 + CloudFront, Vercel, Netlify...):
+
+```bash
+cd frontend
+VITE_API_URL=https://<id>.execute-api.<region>.amazonaws.com npm run build
+
+# allow that site's origin through CORS and redeploy the API:
+cd .. && ./deploy.sh https://your-frontend.example.com
+```
+
+To remove everything: `sam delete`.
+
+## Limitations (read before relying on the deployed version)
+
+- **Users, groups, resources, devices and policies are not durable on
+  Lambda.** They live in SQLite under `/tmp`, which is per-instance and
+  wiped on cold start; with `SeedOnStartup=1` each new instance starts
+  from the sample org. Anything created through the API on Lambda can
+  disappear, and two concurrent instances can disagree. Only the audit
+  log (DynamoDB) is durable and shared. The fix is to move the
+  relational data to a real database (RDS/Aurora Postgres via
+  `DATABASE_URL`), which the code already supports.
+- **Audit IDs reference ephemeral rows.** Because of the above, an
+  audit entry like `{"user_id": 3}` on Lambda may refer to a user that
+  no longer exists after a cold start.
+- **No authentication.** The API and UI are open to anyone who can
+  reach them -- fine for a demo, not for real data. Add an API Gateway
+  authorizer (e.g. Cognito/JWT) before exposing it.
+- **The hash chain is tamper-evident, not tamper-proof** (see the design
+  notes above). On AWS, point-in-time recovery is enabled on the table;
+  restricting who can `UpdateItem`/`DeleteItem` via IAM is the next step.
 
 ## Sample output
 
@@ -176,9 +301,13 @@ Running `python -m scripts.demo` produces something like:
   of deny always winning unconditionally.
 - Swap SQLite for Postgres and add proper migrations (Alembic) instead
   of `create_all`.
-- A tiny web UI that visualizes the group graph and highlights the
-  path an `ALLOW`/`DENY` decision came from.
+- Move users/groups/policies to Postgres so the Lambda deployment is
+  fully durable (see Limitations).
+- Visualize the group graph in the UI and highlight the path an
+  `ALLOW`/`DENY` decision came from.
 
 ## Tech stack
 
-Python, FastAPI, SQLAlchemy 2.0, Pydantic, pytest, SQLite.
+Backend: Python, FastAPI, SQLAlchemy 2.0, Pydantic, SQLite, boto3/DynamoDB, Mangum, pytest, moto.
+Frontend: React 19, TypeScript, Vite, Jest, React Testing Library.
+Infra: AWS Lambda, API Gateway (HTTP API), DynamoDB, AWS SAM.

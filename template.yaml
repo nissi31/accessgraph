@@ -1,0 +1,69 @@
+# AWS SAM template: AccessGraph API on Lambda + API Gateway (HTTP API),
+# with the hash-chained audit log stored in DynamoDB.
+#
+#   ./deploy.sh            (first time: answers SAM's guided prompts)
+#
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: AccessGraph - identity & access engine (FastAPI on Lambda)
+
+Parameters:
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Comma-separated origins allowed by CORS (your deployed frontend URL).
+  SeedOnStartup:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+    Description: Load the sample org on each cold start (SQLite in /tmp starts empty).
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]   # must match the wheels the Makefile installs
+    Timeout: 15
+    MemorySize: 512
+
+Resources:
+  # One partition ("default") holding the whole chain, sorted by seq.
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: chain_id, AttributeType: S }
+        - { AttributeName: seq, AttributeType: N }
+      KeySchema:
+        - { AttributeName: chain_id, KeyType: HASH }
+        - { AttributeName: seq, KeyType: RANGE }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AccessGraphFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile          # see Makefile: build-AccessGraphFunction
+    Properties:
+      CodeUri: .
+      Handler: app.lambda_handler.handler
+      Environment:
+        Variables:
+          AUDIT_BACKEND: dynamodb
+          AUDIT_TABLE: !Ref AuditTable
+          DATABASE_URL: sqlite:////tmp/accessgraph.db
+          SEED_ON_STARTUP: !Ref SeedOnStartup
+          CORS_ORIGINS: !Ref FrontendOrigin
+      Policies:
+        - DynamoDBCrudPolicy:        # least privilege: this one table only
+            TableName: !Ref AuditTable
+      Events:
+        Api:
+          Type: HttpApi              # no Path/Method = catch-all route; FastAPI does the routing (and CORS)
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the API (set this as VITE_API_URL for the frontend)
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  AuditTableName:
+    Value: !Ref AuditTable
